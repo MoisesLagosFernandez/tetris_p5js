@@ -1,75 +1,682 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="es">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
     <title>Tetris JS</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.7.0/p5.min.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            -webkit-user-select: none;
+            user-select: none;
+            touch-action: manipulation;
+        }
+        html, body {
+            background: #111;
+            overflow: hidden;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            font-family: 'Courier New', monospace;
+        }
+        #game-container {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+        }
+        canvas {
+            display: block;
+        }
+        #mobile-controls {
+            display: none;
+            width: 100%;
+            max-width: 400px;
+            padding: 8px;
+            gap: 8px;
+        }
+        .ctrl-row {
+            display: flex;
+            justify-content: center;
+            gap: 8px;
+            width: 100%;
+        }
+        .ctrl-btn {
+            flex: 1;
+            max-width: 90px;
+            height: 56px;
+            background: #333;
+            color: #fff;
+            border: 2px solid #555;
+            border-radius: 10px;
+            font-size: 22px;
+            font-weight: bold;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            -webkit-tap-highlight-color: transparent;
+        }
+        .ctrl-btn:active {
+            background: #555;
+            border-color: #0ff;
+        }
+        .ctrl-btn.wide {
+            max-width: 190px;
+            flex: 2;
+        }
+        @media (pointer: coarse) {
+            #mobile-controls {
+                display: flex;
+                flex-direction: column;
+            }
+        }
+    </style>
 </head>
 <body>
-    <script src="Tablero.js"></script>
-    <script src="Tetrimino.js"></script>
+    <div id="game-container">
+        <div id="canvas-holder"></div>
+        <div id="mobile-controls">
+            <div class="ctrl-row">
+                <button class="ctrl-btn" id="btn-rotate">&#x21BB;</button>
+                <button class="ctrl-btn wide" id="btn-hard-drop">&#x2B07; DROP</button>
+            </div>
+            <div class="ctrl-row">
+                <button class="ctrl-btn" id="btn-left">&#x25C0;</button>
+                <button class="ctrl-btn" id="btn-down">&#x25BC;</button>
+                <button class="ctrl-btn" id="btn-right">&#x25B6;</button>
+            </div>
+        </div>
+    </div>
+
     <script>
-        const MARGEN_TABLERO = 10
-        let regulador_velocidad = 0 //regula la velocidad de la tecla
-        /*
-            funcion nativa de P5.js
-            sirve para ajustar las propiedades
-            iniciales de los objetos y variables
-         */
-        function setup(){
-            createCanvas(900,600)
-            mapeoBaseTetriminos()
-            tablero = new Tablero()
-            tetrimino = new Tetrimino()
-            resizeCanvas(
-                tablero.ancho+2*MARGEN_TABLERO, 
-                tablero.alto+2*MARGEN_TABLERO
-            )
+    // ==================== CONFIGURACION ====================
+    const COLUMNAS = 10;
+    const FILAS = 20;
+    const MARGEN = 10;
+    const PANEL_ANCHO = 120; // panel lateral para score y next piece
+
+    let CELDA; // se calcula dinamicamente
+    let tablero;       // grid del juego (FILAS x COLUMNAS)
+    let coloresGrid;   // colores de celdas fijadas
+    let piezaActual;
+    let piezaSiguiente;
+    let puntuacion = 0;
+    let nivel = 1;
+    let lineasTotales = 0;
+    let gameOver = false;
+    let pausado = false;
+    let tiempoUltimaCaida = 0;
+    let velocidadCaida; // ms entre caidas automaticas
+
+    // Throttle para teclas de movimiento lateral
+    let reguladorLateral = 0;
+    const THROTTLE_LATERAL = 80;
+
+    // ==================== TETRIMINOS ====================
+    // Cada pieza se define como offsets [col, fila] respecto a un punto pivote
+    const PIEZAS = {
+        I: { color: [0, 240, 240],   mapa: [[0,1],[1,1],[2,1],[3,1]] },
+        O: { color: [240, 240, 0],   mapa: [[0,0],[1,0],[0,1],[1,1]] },
+        T: { color: [160, 0, 240],   mapa: [[0,1],[1,1],[2,1],[1,0]] },
+        S: { color: [0, 240, 0],     mapa: [[1,0],[2,0],[0,1],[1,1]] },
+        Z: { color: [240, 0, 0],     mapa: [[0,0],[1,0],[1,1],[2,1]] },
+        J: { color: [0, 0, 240],     mapa: [[0,0],[0,1],[1,1],[2,1]] },
+        L: { color: [240, 160, 0],   mapa: [[2,0],[0,1],[1,1],[2,1]] }
+    };
+    const NOMBRES_PIEZAS = Object.keys(PIEZAS);
+
+    // ==================== BOLSA DE PIEZAS (7-bag) ====================
+    let bolsa = [];
+    function siguientePieza() {
+        if (bolsa.length === 0) {
+            bolsa = [...NOMBRES_PIEZAS];
+            // Fisher-Yates shuffle
+            for (let i = bolsa.length - 1; i > 0; i--) {
+                let j = Math.floor(Math.random() * (i + 1));
+                [bolsa[i], bolsa[j]] = [bolsa[j], bolsa[i]];
+            }
         }
-         /*
-            funcion nativa de P5.js
-            sirve para dar instrucciones 
-            precisas de dibujo sobre el canvas
-         */
-        function draw(){
-            background("gray")
-            tablero.dibujar()
-            tetrimino.dibujar()
-            keyEventsTetris()
+        return bolsa.pop();
+    }
+
+    // ==================== FUNCIONES DE PIEZA ====================
+    function crearPieza(nombre) {
+        let def = PIEZAS[nombre];
+        return {
+            nombre: nombre,
+            color: def.color,
+            mapa: def.mapa.map(b => [b[0], b[1]]),
+            x: Math.floor(COLUMNAS / 2) - 2,
+            y: 0
+        };
+    }
+
+    function rotarPieza(pieza) {
+        // Rotacion 90 grados clockwise respecto al centro del bounding box
+        if (pieza.nombre === 'O') return pieza.mapa.map(b => [b[0], b[1]]);
+
+        // Encontrar bounding box
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (let b of pieza.mapa) {
+            minX = Math.min(minX, b[0]);
+            minY = Math.min(minY, b[1]);
+            maxX = Math.max(maxX, b[0]);
+            maxY = Math.max(maxY, b[1]);
+        }
+        let cx = (minX + maxX) / 2;
+        let cy = (minY + maxY) / 2;
+
+        let nuevo = pieza.mapa.map(b => {
+            let dx = b[0] - cx;
+            let dy = b[1] - cy;
+            return [Math.round(cx + dy), Math.round(cy - dx)];
+        });
+        return nuevo;
+    }
+
+    function posicionesAbsolutas(pieza) {
+        return pieza.mapa.map(b => [pieza.x + b[0], pieza.y + b[1]]);
+    }
+
+    // ==================== COLISION ====================
+    function colisiona(pieza, offsetX, offsetY, nuevoMapa) {
+        let mapa = nuevoMapa || pieza.mapa;
+        for (let b of mapa) {
+            let nx = pieza.x + b[0] + offsetX;
+            let ny = pieza.y + b[1] + offsetY;
+            if (nx < 0 || nx >= COLUMNAS || ny >= FILAS) return true;
+            if (ny >= 0 && tablero[ny][nx] !== 0) return true;
+        }
+        return false;
+    }
+
+    // ==================== FIJAR PIEZA EN EL TABLERO ====================
+    function fijarPieza(pieza) {
+        for (let b of pieza.mapa) {
+            let gx = pieza.x + b[0];
+            let gy = pieza.y + b[1];
+            if (gy >= 0 && gy < FILAS && gx >= 0 && gx < COLUMNAS) {
+                tablero[gy][gx] = 1;
+                coloresGrid[gy][gx] = pieza.color;
+            }
+        }
+    }
+
+    // ==================== LIMPIAR LINEAS ====================
+    function limpiarLineas() {
+        let lineasEliminadas = 0;
+        for (let fila = FILAS - 1; fila >= 0; fila--) {
+            if (tablero[fila].every(c => c !== 0)) {
+                tablero.splice(fila, 1);
+                coloresGrid.splice(fila, 1);
+                tablero.unshift(new Array(COLUMNAS).fill(0));
+                coloresGrid.unshift(new Array(COLUMNAS).fill(null));
+                lineasEliminadas++;
+                fila++; // revisar la misma fila de nuevo
+            }
+        }
+        if (lineasEliminadas > 0) {
+            const puntos = [0, 100, 300, 500, 800];
+            puntuacion += puntos[lineasEliminadas] * nivel;
+            lineasTotales += lineasEliminadas;
+            nivel = Math.floor(lineasTotales / 10) + 1;
+            velocidadCaida = Math.max(100, 800 - (nivel - 1) * 70);
+        }
+    }
+
+    // ==================== SPAWN NUEVA PIEZA ====================
+    function spawnPieza() {
+        piezaActual = piezaSiguiente || crearPieza(siguientePieza());
+        piezaSiguiente = crearPieza(siguientePieza());
+
+        // Verificar game over
+        if (colisiona(piezaActual, 0, 0)) {
+            gameOver = true;
+        }
+        tiempoUltimaCaida = millis();
+    }
+
+    // ==================== HARD DROP ====================
+    function hardDrop() {
+        while (!colisiona(piezaActual, 0, 1)) {
+            piezaActual.y++;
+            puntuacion += 2;
+        }
+        fijarPieza(piezaActual);
+        limpiarLineas();
+        spawnPieza();
+    }
+
+    // ==================== GHOST PIECE (sombra) ====================
+    function ghostY() {
+        let gy = 0;
+        while (!colisiona(piezaActual, 0, gy + 1)) {
+            gy++;
+        }
+        return piezaActual.y + gy;
+    }
+
+    // ==================== INTENTAR ROTACION CON WALL KICK ====================
+    function intentarRotacion() {
+        let nuevoMapa = rotarPieza(piezaActual);
+        // Wall kicks: intentar offsets
+        let kicks = [[0,0], [-1,0], [1,0], [-2,0], [2,0], [0,-1], [0,-2]];
+        for (let kick of kicks) {
+            if (!colisiona(piezaActual, kick[0], kick[1], nuevoMapa)) {
+                piezaActual.mapa = nuevoMapa;
+                piezaActual.x += kick[0];
+                piezaActual.y += kick[1];
+                return;
+            }
+        }
+    }
+
+    // ==================== RESETEAR JUEGO ====================
+    function resetJuego() {
+        tablero = [];
+        coloresGrid = [];
+        for (let f = 0; f < FILAS; f++) {
+            tablero.push(new Array(COLUMNAS).fill(0));
+            coloresGrid.push(new Array(COLUMNAS).fill(null));
+        }
+        puntuacion = 0;
+        nivel = 1;
+        lineasTotales = 0;
+        velocidadCaida = 800;
+        gameOver = false;
+        bolsa = [];
+        piezaSiguiente = null;
+        spawnPieza();
+    }
+
+    // ==================== P5.JS SETUP ====================
+    function setup() {
+        // Calcular tamaño de celda para que quepa en la pantalla
+        let controles = document.getElementById('mobile-controls');
+        let esMovil = window.matchMedia("(pointer: coarse)").matches;
+        let alturaControles = esMovil ? 140 : 0;
+
+        let maxAncho = windowWidth - 20;
+        let maxAlto = windowHeight - 20 - alturaControles;
+
+        // El canvas necesita: COLUMNAS*CELDA + 2*MARGEN + PANEL_ANCHO
+        // Altura: FILAS*CELDA + 2*MARGEN
+        let celdaPorAncho = Math.floor((maxAncho - 2 * MARGEN - PANEL_ANCHO) / COLUMNAS);
+        let celdaPorAlto = Math.floor((maxAlto - 2 * MARGEN) / FILAS);
+        CELDA = Math.min(celdaPorAncho, celdaPorAlto, 30);
+        CELDA = Math.max(CELDA, 14); // minimo razonable
+
+        let canvasW = COLUMNAS * CELDA + 2 * MARGEN + PANEL_ANCHO;
+        let canvasH = FILAS * CELDA + 2 * MARGEN;
+
+        let cnv = createCanvas(canvasW, canvasH);
+        cnv.parent('canvas-holder');
+
+        resetJuego();
+        configurarBotonesMovil();
+    }
+
+    // ==================== P5.JS DRAW ====================
+    function draw() {
+        background(30);
+
+        if (gameOver) {
+            dibujarTablero();
+            dibujarPanel();
+            dibujarGameOver();
+            return;
         }
 
-        function mapeoBaseTetriminos(){
-            tetriminosBase = {
-                "Z": {
-                    color: "red",
-                    mapa: [
-                        createVector()
-                    ]
+        if (pausado) {
+            dibujarTablero();
+            dibujarPanel();
+            dibujarPausa();
+            return;
+        }
+
+        // Auto-drop
+        if (millis() - tiempoUltimaCaida > velocidadCaida) {
+            if (!colisiona(piezaActual, 0, 1)) {
+                piezaActual.y++;
+            } else {
+                fijarPieza(piezaActual);
+                limpiarLineas();
+                spawnPieza();
+            }
+            tiempoUltimaCaida = millis();
+        }
+
+        manejarTeclas();
+        dibujarTablero();
+        dibujarGhost();
+        dibujarPieza(piezaActual);
+        dibujarPanel();
+    }
+
+    // ==================== DIBUJAR TABLERO ====================
+    function dibujarTablero() {
+        push();
+        noStroke();
+        for (let col = 0; col < COLUMNAS; col++) {
+            for (let fila = 0; fila < FILAS; fila++) {
+                let px = MARGEN + col * CELDA;
+                let py = MARGEN + fila * CELDA;
+                if (tablero[fila][col] !== 0) {
+                    let c = coloresGrid[fila][col];
+                    fill(c[0], c[1], c[2]);
+                    rect(px, py, CELDA, CELDA, 2);
+                    // Brillo
+                    fill(255, 255, 255, 50);
+                    rect(px, py, CELDA, CELDA * 0.3, 2);
+                } else {
+                    if ((col + fila) % 2 === 0) {
+                        fill(15);
+                    } else {
+                        fill(25);
+                    }
+                    rect(px, py, CELDA, CELDA);
+                }
+            }
+        }
+        // Borde del tablero
+        noFill();
+        stroke(80);
+        strokeWeight(2);
+        rect(MARGEN - 1, MARGEN - 1, COLUMNAS * CELDA + 2, FILAS * CELDA + 2);
+        pop();
+    }
+
+    // ==================== DIBUJAR PIEZA ====================
+    function dibujarPieza(pieza, offsetX, offsetY, escala) {
+        push();
+        noStroke();
+        let c = pieza.color;
+        let s = escala || CELDA;
+        let ox = offsetX !== undefined ? offsetX : MARGEN;
+        let oy = offsetY !== undefined ? offsetY : MARGEN;
+
+        for (let b of pieza.mapa) {
+            let px = ox + (pieza.x + b[0]) * s;
+            let py = oy + (pieza.y + b[1]) * s;
+            fill(c[0], c[1], c[2]);
+            rect(px, py, s, s, 2);
+            // Brillo superior
+            fill(255, 255, 255, 60);
+            rect(px, py, s, s * 0.3, 2);
+        }
+        pop();
+    }
+
+    // ==================== DIBUJAR GHOST ====================
+    function dibujarGhost() {
+        push();
+        noStroke();
+        let gy = ghostY();
+        let c = piezaActual.color;
+        for (let b of piezaActual.mapa) {
+            let px = MARGEN + (piezaActual.x + b[0]) * CELDA;
+            let py = MARGEN + (gy + b[1]) * CELDA;
+            fill(c[0], c[1], c[2], 40);
+            rect(px, py, CELDA, CELDA, 2);
+        }
+        pop();
+    }
+
+    // ==================== PANEL LATERAL ====================
+    function dibujarPanel() {
+        let panelX = MARGEN + COLUMNAS * CELDA + 15;
+        let panelY = MARGEN;
+
+        push();
+        fill(200);
+        noStroke();
+        textFont('Courier New');
+        textSize(Math.max(12, CELDA * 0.55));
+        textAlign(LEFT, TOP);
+
+        text("SCORE", panelX, panelY);
+        panelY += CELDA * 0.8;
+        fill(0, 255, 200);
+        text(puntuacion, panelX, panelY);
+        panelY += CELDA * 1.2;
+
+        fill(200);
+        text("LEVEL", panelX, panelY);
+        panelY += CELDA * 0.8;
+        fill(0, 255, 200);
+        text(nivel, panelX, panelY);
+        panelY += CELDA * 1.2;
+
+        fill(200);
+        text("LINES", panelX, panelY);
+        panelY += CELDA * 0.8;
+        fill(0, 255, 200);
+        text(lineasTotales, panelX, panelY);
+        panelY += CELDA * 1.5;
+
+        // Siguiente pieza
+        fill(200);
+        text("NEXT", panelX, panelY);
+        panelY += CELDA * 1;
+
+        if (piezaSiguiente) {
+            let prev = CELDA * 0.6;
+            let c = piezaSiguiente.color;
+            noStroke();
+            for (let b of piezaSiguiente.mapa) {
+                fill(c[0], c[1], c[2]);
+                rect(panelX + b[0] * prev, panelY + b[1] * prev, prev, prev, 1);
+            }
+        }
+        pop();
+    }
+
+    // ==================== GAME OVER ====================
+    function dibujarGameOver() {
+        push();
+        fill(0, 0, 0, 180);
+        rect(0, 0, width, height);
+
+        textFont('Courier New');
+        textAlign(CENTER, CENTER);
+
+        fill(255, 50, 50);
+        textSize(Math.max(20, CELDA * 1.2));
+        text("GAME OVER", width / 2, height / 2 - CELDA * 1.5);
+
+        fill(200);
+        textSize(Math.max(12, CELDA * 0.6));
+        text("Score: " + puntuacion, width / 2, height / 2);
+        text("Level: " + nivel, width / 2, height / 2 + CELDA);
+
+        fill(0, 255, 200);
+        textSize(Math.max(11, CELDA * 0.5));
+        text("Press ENTER or tap to restart", width / 2, height / 2 + CELDA * 2.5);
+        pop();
+    }
+
+    // ==================== PAUSA ====================
+    function dibujarPausa() {
+        push();
+        fill(0, 0, 0, 150);
+        rect(0, 0, width, height);
+        fill(255);
+        textFont('Courier New');
+        textAlign(CENTER, CENTER);
+        textSize(Math.max(18, CELDA * 1));
+        text("PAUSED", width / 2, height / 2);
+        textSize(Math.max(11, CELDA * 0.5));
+        text("Press P to resume", width / 2, height / 2 + CELDA * 1.5);
+        pop();
+    }
+
+    // ==================== INPUT TECLADO ====================
+    function manejarTeclas() {
+        // Soft drop continuo
+        if (keyIsDown(DOWN_ARROW)) {
+            if (millis() - tiempoUltimaCaida > 50) {
+                if (!colisiona(piezaActual, 0, 1)) {
+                    piezaActual.y++;
+                    puntuacion += 1;
+                    tiempoUltimaCaida = millis();
                 }
             }
         }
 
+        // Movimiento lateral con throttle
+        if (millis() - reguladorLateral < THROTTLE_LATERAL) return;
+        reguladorLateral = millis();
 
-
-        function keyEventsTetris(){
-            if(keyIsDown(DOWN_ARROW)){
-                tetrimino.moverAbajo()
-            }
-
-            if(millis() - regulador_velocidad < 50 ) {
-                return
-            }
-            regulador_velocidad = millis()
-
-            if(keyIsDown(RIGHT_ARROW)){
-                tetrimino.moverDerecha()
-            }
-            if(keyIsDown(LEFT_ARROW)){
-                tetrimino.moverIzquierda()
+        if (keyIsDown(LEFT_ARROW)) {
+            if (!colisiona(piezaActual, -1, 0)) {
+                piezaActual.x--;
             }
         }
-        
+        if (keyIsDown(RIGHT_ARROW)) {
+            if (!colisiona(piezaActual, 1, 0)) {
+                piezaActual.x++;
+            }
+        }
+    }
+
+    function keyPressed() {
+        if (gameOver) {
+            if (keyCode === ENTER) resetJuego();
+            return;
+        }
+        if (key === 'p' || key === 'P') {
+            pausado = !pausado;
+            return;
+        }
+        if (pausado) return;
+
+        if (keyCode === UP_ARROW) {
+            intentarRotacion();
+        }
+        if (key === ' ') {
+            hardDrop();
+        }
+    }
+
+    // ==================== INPUT TACTIL ====================
+    function touchStarted() {
+        if (gameOver) {
+            // Comprobar si el toque fue en el canvas
+            let cnv = document.querySelector('canvas');
+            let rect = cnv.getBoundingClientRect();
+            if (mouseX >= 0 && mouseX <= width && mouseY >= 0 && mouseY <= height) {
+                resetJuego();
+            }
+            return false;
+        }
+        return true; // dejar que los botones funcionen
+    }
+
+    // Swipe support
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let touchStartTime = 0;
+
+    document.addEventListener('touchstart', function(e) {
+        if (e.target.tagName === 'BUTTON') return;
+        touchStartX = e.touches[0].clientX;
+        touchStartY = e.touches[0].clientY;
+        touchStartTime = Date.now();
+    }, { passive: true });
+
+    document.addEventListener('touchend', function(e) {
+        if (e.target.tagName === 'BUTTON') return;
+        if (gameOver || pausado) return;
+        let dx = e.changedTouches[0].clientX - touchStartX;
+        let dy = e.changedTouches[0].clientY - touchStartY;
+        let dt = Date.now() - touchStartTime;
+
+        // Swipe down rapido = hard drop
+        if (dy > 80 && dt < 300 && Math.abs(dx) < 50) {
+            hardDrop();
+        }
+    }, { passive: true });
+
+    // ==================== BOTONES MOVIL ====================
+    function configurarBotonesMovil() {
+        let btnLeft = document.getElementById('btn-left');
+        let btnRight = document.getElementById('btn-right');
+        let btnDown = document.getElementById('btn-down');
+        let btnRotate = document.getElementById('btn-rotate');
+        let btnDrop = document.getElementById('btn-hard-drop');
+
+        let intervalId = null;
+
+        function startRepeat(action) {
+            action();
+            intervalId = setInterval(action, 100);
+        }
+        function stopRepeat() {
+            if (intervalId) { clearInterval(intervalId); intervalId = null; }
+        }
+
+        function addBtn(el, action) {
+            el.addEventListener('touchstart', function(e) {
+                e.preventDefault();
+                if (gameOver || pausado) return;
+                startRepeat(action);
+            });
+            el.addEventListener('touchend', function(e) { e.preventDefault(); stopRepeat(); });
+            el.addEventListener('touchcancel', function(e) { stopRepeat(); });
+            // Mouse fallback
+            el.addEventListener('mousedown', function(e) {
+                if (gameOver || pausado) return;
+                startRepeat(action);
+            });
+            el.addEventListener('mouseup', function() { stopRepeat(); });
+            el.addEventListener('mouseleave', function() { stopRepeat(); });
+        }
+
+        addBtn(btnLeft, () => {
+            if (!colisiona(piezaActual, -1, 0)) piezaActual.x--;
+        });
+        addBtn(btnRight, () => {
+            if (!colisiona(piezaActual, 1, 0)) piezaActual.x++;
+        });
+        addBtn(btnDown, () => {
+            if (!colisiona(piezaActual, 0, 1)) {
+                piezaActual.y++;
+                puntuacion += 1;
+                tiempoUltimaCaida = millis();
+            }
+        });
+
+        // Rotar: solo una vez por toque
+        btnRotate.addEventListener('touchstart', function(e) {
+            e.preventDefault();
+            if (!gameOver && !pausado) intentarRotacion();
+        });
+        btnRotate.addEventListener('mousedown', function() {
+            if (!gameOver && !pausado) intentarRotacion();
+        });
+
+        // Hard drop: solo una vez por toque
+        btnDrop.addEventListener('touchstart', function(e) {
+            e.preventDefault();
+            if (!gameOver && !pausado) hardDrop();
+        });
+        btnDrop.addEventListener('mousedown', function() {
+            if (!gameOver && !pausado) hardDrop();
+        });
+    }
+
+    // ==================== REDIMENSIONAR ====================
+    function windowResized() {
+        // Recalcular tamaños
+        setup();
+    }
     </script>
 </body>
 </html>
